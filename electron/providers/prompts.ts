@@ -31,8 +31,20 @@ export const REPO_GUIDE = `A repository is linked to this paper and you can sear
 - Search first, then read a range around what you find. Cite code as \`path:line\`, which the reader can open.
 - The repository may not implement everything the paper describes, and may have moved on since. Say so when the two disagree, rather than reconciling them.`
 
+/** Precedes attached papers, so it sits in the cached prefix only when they do. */
+export const ATTACHED_GUIDE = `The reader has attached other papers to read alongside this one. Each follows in its own <attached> block.
+
+- A bare [p. 12] always means the document being read. Cite an attached paper as [Short title, p. 4], using a few words of its title, never a bare page number.
+- Draw on the attached papers when the question compares, connects, or asks about them. Otherwise answer from the document being read.
+- Whenever it could be unclear which paper a claim comes from, name it.`
+
 export function documentBlock(doc: StoredDoc): string {
-  return `<document title="${doc.title}" pages="${doc.pages.length}">\n${doc.text}\n</document>`
+  const main = `<document title="${doc.title}" pages="${doc.pages.length}">\n${doc.text}\n</document>`
+  if (!doc.attached?.length) return main
+  const papers = doc.attached
+    .map((paper) => `<attached title="${paper.title}" pages="${paper.pages.length}">\n${paper.text}\n</attached>`)
+    .join('\n\n')
+  return `${main}\n\n${ATTACHED_GUIDE}\n\n${papers}`
 }
 
 function quote(text: string, page: number): string {

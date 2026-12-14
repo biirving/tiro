@@ -296,46 +296,27 @@ Nothing is ever silently truncated. A document past roughly 650k tokens is
 refused outright, and on a local model, one past that model's own window is
 refused with both numbers in the message.
 
-### Long documents, and the optional index
+### Built-in document and code index
 
-A 686-page textbook is about 378k tokens. That still fits in context, but it
-costs ~$0.19 a question against ~$0.01 for a paper, which is the real problem at
-that scale — not capacity.
+Use **Index** in the Ask tab for a PDF or in the Code tab for a linked repository.
+No Ferry installation, company database, or API key is needed to build an index.
+Tiro owns a personal local vector database and computes embeddings on your Mac
+with a public MiniLM model (downloaded on first use). Search combines cosine
+similarity with BM25, including camelCase and snake_case identifier matching.
+Re-index any existing keyword-only snapshots to add semantic vectors.
 
-So Tiro can use [ferry](https://github.com/) as a search index when it is
-installed: the model searches the document and reads the pages it needs instead
-of carrying the whole thing. Ferry wraps the fluffy graph engine, whose
-`search_hybrid` fuses dense HNSW and BM25 in one call, and whose entity
-attributes carry the page number through retrieval — so citations keep working.
+Indexed PDF questions send matching passages instead of the full PDF. All providers
+receive an initial retrieval; Anthropic and OpenAI can also search again and read
+surrounding pages through tools. Page and file/line references stay attached to the
+passages. Retrieved excerpts go to the selected model, including a cloud provider
+if that is your choice. Unindexed PDFs keep the whole-document behavior.
 
-The half that lives in ferry is not written yet —
-[docs/DOCUMENT_INDEX.md](docs/DOCUMENT_INDEX.md) is the contract, the reasoning,
-and the numbers to verify against.
+Indexes survive restarts. Reopening a changed PDF invalidates its saved index;
+repositories are snapshots, so **Re-index** after code edits. Concept extraction
+and concept-to-code matching still use the existing whole-document flow.
 
-**It is entirely optional.** Tiro looks for a `ferry` executable on PATH (or a
-path you set in Settings, or `TIRO_FERRY_COMMAND`). If there isn't one, the
-probe fails in about 4ms, nothing is reported as broken, and every other feature
-behaves exactly as it did before the index existed. The tools it contributes are
-assembled per request, so with no ferry the model is sent no index tools at all.
-
-**Indexing is a button, not a guess.** With ferry installed, the Ask tab offers
-to index the open document and the Code tab offers to index the linked
-repository. Nothing is indexed until you ask, and being indexed is what turns
-the search tools on — there is no size threshold deciding for you. An unindexed
-document sends no index tools at all and keeps the cache entry it already had.
-
-Passages are cut per page at paragraph boundaries, so every one carries an exact
-page number and can still be cited as `[p. 12]`. An over-long paragraph is split
-on a sentence end rather than mid-thought. Code is cut by declaration instead —
-a function with its body is the unit someone asks about — with the imports at the
-top of a file as their own passage, and files with no declarations falling back
-to fixed windows. Indexing this repository yields 1,176 passages, 95% of them
-named for the declaration they cover.
-
-One honest limitation: paragraph detection leans on blank lines, and a
-two-column PDF extracts with few of them. On such a paper passages land near the
-1,400-character cap and are cut on sentence boundaries rather than at true
-paragraph breaks — clean, but coarser than ideal.
+See [docs/DOCUMENT_INDEX.md](docs/DOCUMENT_INDEX.md) for storage, retrieval,
+limitations, and checks.
 
 ## Shortcuts
 
@@ -369,8 +350,10 @@ electron/          main process — window, menu, IPC
     index.ts       registry, cancellation, error translation
     usage.ts       token accounting, pricing, and the [tiro] log lines
   index/
-    mcp.ts         a small MCP stdio client (initialize, tools/list, tools/call)
-    ferry.ts       finds ferry if it is installed; absence is a normal outcome
+    store.ts       personal vector snapshots, cosine similarity, and BM25 search
+    embeddings.ts  local MiniLM inference; public model cached on this machine
+    local.ts       Electron storage and document freshness checks
+    context.ts     retrieval context shared by all providers
     chunks.ts      passages worth retrieving: paragraphs for prose, declarations for code
   tools/
     registry.ts    the tools one request gets — repo, index, or none

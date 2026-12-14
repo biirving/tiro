@@ -1,16 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import type {
   AskRequest,
   AskMode,
+  AttachedPaper,
   ChatTurn,
+  DocPayload,
   Concept,
-  FerryStatus,
   Highlight,
   OpenedPdf,
   ProviderState,
 } from '@shared/types'
 import { runAsk, type RunningAsk } from './lib/ask'
 import { computeLayout, type PageSize } from './lib/layout'
+import { paperAt, paperFromFile } from './lib/papers'
 import {
   documentTitle,
   extractPageText,
@@ -35,7 +37,14 @@ import {
   writePanelWidth,
   type RecentDoc,
 } from './lib/store'
-import { applyPatch, isStreaming, neighbourOf, type DocTab, type TabPatch } from './lib/tabs'
+import {
+  applyPatch,
+  isStreaming,
+  neighbourOf,
+  TAB_DRAG_TYPE,
+  type DocTab,
+  type TabPatch,
+} from './lib/tabs'
 import { truncate, widenConceptPages } from './lib/text'
 import { AskTab } from './components/AskTab'
 import { CodeTab } from './components/CodeTab'
@@ -76,11 +85,12 @@ export function App() {
   const [openError, setOpenError] = useState<string | null>(null)
   const [providerState, setProviderState] = useState<ProviderState | null>(null)
   /** Null until probed; absent stays absent and nothing is offered. */
-  const [ferry, setFerry] = useState<FerryStatus | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [findOpen, setFindOpen] = useState(false)
   const [railOpen, setRailOpen] = useState(true)
   const [recentList, setRecentList] = useState<RecentDoc[]>(() => recents())
+  /** The start page, shown as a tab of its own while papers are open. */
+  const [startOpen, setStartOpen] = useState(false)
   /** What the reader asked for. Stored unclamped; clamped only when rendering. */
   const [preferredPanelWidth, setPreferredPanelWidth] = useState(
     () => readPanelWidth() ?? DEFAULT_PANEL_WIDTH,
@@ -172,11 +182,8 @@ export function App() {
 
   useEffect(() => {
     void window.tiro.getProviderState().then(setProviderState)
-    // Optional and quiet: a machine without ferry simply never offers indexing.
-    void window.tiro.getFerryStatus().then(setFerry)
   }, [])
 
-  const canIndex = Boolean(ferry?.available && ferry.canIndex)
 
   // Progress arrives per scope, so it lands on the tab it belongs to.
   useEffect(
@@ -184,10 +191,10 @@ export function App() {
       window.tiro.onIndexProgress(({ scopeId, done, total }) => {
         setTabs((current) =>
           current.map((tab) => {
-            if (tab.id === scopeId) {
+            if (tab.id === scopeId && tab.docIndex.progress !== null) {
               return { ...tab, docIndex: { ...tab.docIndex, progress: { done, total } } }
             }
-            if (tab.repo?.path === scopeId) {
+            if (tab.repo?.path === scopeId && tab.repoIndex.progress !== null) {
               return { ...tab, repoIndex: { ...tab.repoIndex, progress: { done, total } } }
             }
             return tab
@@ -202,14 +209,16 @@ export function App() {
       patchTab(tabId, (current) => ({
         docIndex: { ...current.docIndex, progress: { done: 0, total: 0 }, error: null },
       }))
-      const result = await window.tiro.indexDocument(tabId)
-      patchTab(tabId, {
+      const result = await window.tiro.indexDocument(tabId).catch((error: unknown) => ({
+        ok: false as const, message: error instanceof Error ? error.message : 'Indexing failed.',
+      }))
+      patchTab(tabId, (current) => ({
         docIndex: {
-          indexed: result.ok,
+          indexed: result.ok || current.docIndex.indexed,
           progress: null,
           error: result.ok ? null : result.message,
         },
-      })
+      }))
     },
     [patchTab],
   )
@@ -221,14 +230,18 @@ export function App() {
       patchTab(tabId, (current) => ({
         repoIndex: { ...current.repoIndex, progress: { done: 0, total: 0 }, error: null },
       }))
-      const result = await window.tiro.indexRepo(tab.repo.path)
-      patchTab(tabId, {
+      const repoPath = tab.repo.path
+      const result = await window.tiro.indexRepo(repoPath).catch((error: unknown) => ({
+        ok: false as const, message: error instanceof Error ? error.message : 'Indexing failed.',
+      }))
+      setTabs((current) => current.map((entry) => entry.repo?.path === repoPath ? {
+        ...entry,
         repoIndex: {
-          indexed: result.ok,
+          indexed: result.ok || entry.repoIndex.indexed,
           progress: null,
           error: result.ok ? null : result.message,
         },
-      })
+      } : entry))
     },
     [patchTab],
   )
@@ -247,6 +260,7 @@ export function App() {
         chat: tab.chat,
         repo: tab.repo,
         codeMatches: tab.codeMatches,
+        attached: tab.attached,
       })
     }
   }, [tabs])
@@ -326,6 +340,7 @@ export function App() {
 
   const activate = useCallback(
     (id: string) => {
+      setStartOpen(false)
       if (id === activeId) return
       rememberScroll()
       setActiveId(id)
@@ -352,6 +367,12 @@ export function App() {
       if (opening.current.has(file.path)) return
 
       opening.current.add(file.path)
+      // Another window holding it brings that tab forward instead.
+      if (!(await window.tiro.claimDoc(file.path))) {
+        opening.current.delete(file.path)
+        setStartOpen(false)
+        return
+      }
       setOpenError(null)
       setBusy('Opening…')
       try {
@@ -396,6 +417,8 @@ export function App() {
           codeError: null,
           marks: record.highlights,
           chat: record.chat,
+          attached: record.attached ?? [],
+          attachError: null,
           panelTab: 'concepts',
           pinned: null,
           docError: null,
@@ -404,6 +427,7 @@ export function App() {
         rememberScroll()
         setTabs((current) => [...current, tab])
         setActiveId(tab.id)
+        setStartOpen(false)
         setPage(1)
         setMetrics({ scrollTop: 0, viewport: metrics.viewport })
         setSelection(null)
@@ -414,7 +438,18 @@ export function App() {
 
         const failure = await registerDoc(tab)
         if (failure) patchTab(tab.id, { docError: failure })
+        else {
+          const [documentStatus, repoStatus] = await Promise.all([
+            window.tiro.indexedScope(tab.id),
+            tab.repo ? window.tiro.indexedScope(tab.repo.path) : Promise.resolve({ indexed: false }),
+          ])
+          patchTab(tab.id, {
+            docIndex: { indexed: documentStatus.indexed, progress: null, error: null },
+            repoIndex: { indexed: repoStatus.indexed, progress: null, error: null },
+          })
+        }
       } catch (error) {
+        window.tiro.releaseDoc(file.path)
         setOpenError(
           error instanceof Error ? error.message : 'That file could not be opened as a PDF.',
         )
@@ -442,8 +477,11 @@ export function App() {
         chat: tab.chat,
         repo: tab.repo,
         codeMatches: tab.codeMatches,
+        attached: tab.attached,
       })
       void tab.destroy()
+      // After the flush, so a window taking this tab reads what was just saved.
+      window.tiro.releaseDoc(id)
 
       const next = neighbourOf(tabsRef.current, id)
       setTabs((current) => current.filter((entry) => entry.id !== id))
@@ -461,6 +499,28 @@ export function App() {
     },
     [activeId, metrics.viewport],
   )
+
+  /** Closes the tab here and reopens it, with everything saved, in a window of its own. */
+  const moveToWindow = useCallback(
+    (id: string, at?: { x: number; y: number }) => {
+      // A lone tab is already its own window.
+      if (tabsRef.current.length < 2) return
+      closeTab(id)
+      window.tiro.tabToWindow(id, at)
+    },
+    [closeTab],
+  )
+
+  /** Like a browser's new tab: recents and a way to open, with papers still open. */
+  const openStart = useCallback(() => {
+    rememberScroll()
+    setStartOpen(true)
+    setOpenError(null)
+    setSelection(null)
+    clearSelection()
+    setCitation(null)
+    setFindOpen(false)
+  }, [rememberScroll])
 
   const chooseFile = useCallback(async () => {
     const file = await window.tiro.openPdf()
@@ -513,6 +573,102 @@ export function App() {
     [registerDoc, patchTab],
   )
 
+  /** An attached paper's text: from its tab while open, else from disk. */
+  const attachedText = useCallback(async (paper: AttachedPaper): Promise<DocPayload> => {
+    const open = tabsRef.current.find((entry) => entry.id === paper.path)
+    if (open) return { docId: open.id, title: open.title, pages: open.pageTexts }
+    return paperAt(paper.path)
+  }, [])
+
+  /**
+   * Puts every attachment's text back in the main process. Any that cannot be
+   * read are detached, with a note saying so, and the rest are returned.
+   */
+  const registerAttachments = useCallback(
+    async (tabId: string): Promise<string[]> => {
+      const tab = tabsRef.current.find((entry) => entry.id === tabId)
+      if (!tab) return []
+      const kept: string[] = []
+      const dropped: string[] = []
+      for (const paper of tab.attached) {
+        try {
+          const result = await window.tiro.registerDoc(await attachedText(paper))
+          if (!result.ok) throw new Error(result.message)
+          kept.push(paper.path)
+        } catch {
+          dropped.push(paper.title)
+        }
+      }
+      if (dropped.length > 0) {
+        patchTab(tabId, (current) => ({
+          attached: current.attached.filter((paper) => kept.includes(paper.path)),
+          attachError: `Could not read ${dropped.join(', ')}, so it was detached.`,
+        }))
+      }
+      return kept
+    },
+    [attachedText, patchTab],
+  )
+
+  const attachPapers = useCallback(
+    (tabId: string, papers: AttachedPaper[]) => {
+      patchTab(tabId, (current) => {
+        const known = new Set([tabId, ...current.attached.map((paper) => paper.path)])
+        const fresh = papers.filter((paper) => !known.has(paper.path))
+        return { attached: [...current.attached, ...fresh], attachError: null }
+      })
+    },
+    [patchTab],
+  )
+
+  const attachTab = useCallback(
+    (tabId: string, otherId: string) => {
+      const other = tabsRef.current.find((entry) => entry.id === otherId)
+      if (other) attachPapers(tabId, [{ path: other.id, title: other.title, pages: other.numPages }])
+    },
+    [attachPapers],
+  )
+
+  const attachFiles = useCallback(
+    async (tabId: string) => {
+      const files = await window.tiro.pickPdfs()
+      if (files.length === 0) return
+      const papers: AttachedPaper[] = []
+      const failed: string[] = []
+      setBusy(files.length === 1 ? 'Reading the paper…' : `Reading ${files.length} papers…`)
+      try {
+        for (const file of files) {
+          try {
+            const open = tabsRef.current.find((entry) => entry.id === file.path)
+            const payload = open
+              ? { docId: open.id, title: open.title, pages: open.pageTexts }
+              : await paperFromFile(file)
+            const result = await window.tiro.registerDoc(payload)
+            if (!result.ok) throw new Error(result.message)
+            papers.push({ path: payload.docId, title: payload.title, pages: payload.pages.length })
+          } catch (error) {
+            failed.push(`${file.name}: ${error instanceof Error ? error.message : 'unreadable'}`)
+          }
+        }
+      } finally {
+        setBusy(null)
+      }
+      attachPapers(tabId, papers)
+      if (failed.length > 0) patchTab(tabId, { attachError: `Could not attach ${failed.join('; ')}` })
+    },
+    [attachPapers, patchTab],
+  )
+
+  const detachPaper = useCallback(
+    (tabId: string, path: string) => {
+      patchTab(tabId, (current) => ({
+        attached: current.attached.filter((paper) => paper.path !== path),
+        attachError: null,
+      }))
+    },
+    [patchTab],
+  )
+
   const historyFor = useCallback((tab: DocTab): AskRequest['history'] => {
     return tab.chat
       .filter((turn) => turn.content.trim() && !turn.error)
@@ -550,20 +706,23 @@ export function App() {
           chat: current.chat.map((turn) => (turn.id === answerId ? { ...turn, ...change } : turn)),
         }))
 
+      const request: AskRequest = {
+        docId: tabId,
+        mode,
+        question,
+        selection: quote,
+        history: historyFor(tab),
+        // Only when linked; without it the model has no repository tools.
+        repoPath: tab.repo?.path,
+        // Only once something has been indexed for this tab.
+        useIndex: tab.docIndex.indexed || tab.repoIndex.indexed,
+        attachments: tab.attached.map((paper) => paper.path),
+      }
+
       running.current.set(
         tabId,
         runAsk(
-          {
-            docId: tabId,
-            mode,
-            question,
-            selection: quote,
-            history: historyFor(tab),
-            // Only when linked; without it the model has no repository tools.
-            repoPath: tab.repo?.path,
-            // Only once something has been indexed for this tab.
-            useIndex: tab.docIndex.indexed || tab.repoIndex.indexed,
-          },
+          request,
           {
             onText: (chunk) =>
               patchTab(tabId, (current) => ({
@@ -587,11 +746,16 @@ export function App() {
               if (flags.needsKey) void refreshProvider()
             },
           },
-          () => reregister(tabId),
+          async () => {
+            if (!(await reregister(tabId))) return false
+            // The retry goes without any attachment that could not be read.
+            if (request.attachments?.length) request.attachments = await registerAttachments(tabId)
+            return true
+          },
         ),
       )
     },
-    [patchTab, historyFor, reregister, refreshProvider],
+    [patchTab, historyFor, reregister, registerAttachments, refreshProvider],
   )
 
   const askAboutSelection = useCallback(
@@ -689,6 +853,7 @@ export function App() {
       }
       patchTab(tabId, {
         repo: result.repo,
+        repoIndex: { indexed: (await window.tiro.indexedScope(result.repo.path)).indexed, progress: null, error: null },
         codeStatus: 'idle',
         codeError: null,
         codeMatches: [],
@@ -780,22 +945,64 @@ export function App() {
 
   useEffect(() => window.tiro.onOpenFile((file) => void openFile(file)), [openFile])
 
+  // Another window took one of these tabs; closing it here is what lets it open there.
+  useEffect(
+    () =>
+      window.tiro.onGiveUpTab((path) => {
+        if (tabsRef.current.some((tab) => tab.id === path)) closeTab(path)
+        // Already gone here; say so anyway, or the other window waits forever.
+        else window.tiro.releaseDoc(path)
+      }),
+    [closeTab],
+  )
+
+  // Other windows share settings and recents, so pick up their changes on return.
+  useEffect(() => {
+    const onFocus = (): void => {
+      void refreshProvider()
+      setRecentList(recents())
+    }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [refreshProvider])
+
+  /** Lets a tab dragged from another Tiro window land anywhere in this one. */
+  const tabDrop = {
+    onDragOver: (event: DragEvent) => {
+      if (!event.dataTransfer.types.includes(TAB_DRAG_TYPE)) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'move'
+    },
+    onDrop: (event: DragEvent) => {
+      const path = event.dataTransfer.getData(TAB_DRAG_TYPE)
+      if (!path) return
+      event.preventDefault()
+      if (!tabsRef.current.some((tab) => tab.id === path)) window.tiro.takeTab(path)
+    },
+  }
+
   useEffect(
     () =>
       window.tiro.onMenu((action) => {
         switch (action) {
           case 'open':
-          case 'new-tab':
             void chooseFile()
             break
+          case 'new-tab':
+            openStart()
+            break
           case 'close-tab':
-            if (activeId) closeTab(activeId)
+            if (startOpen) setStartOpen(false)
+            else if (activeId) closeTab(activeId)
             break
           case 'next-tab':
             cycleTab(1)
             break
           case 'prev-tab':
             cycleTab(-1)
+            break
+          case 'move-to-window':
+            if (active && !startOpen) moveToWindow(active.id)
             break
           case 'settings':
             setSettingsOpen(true)
@@ -814,7 +1021,18 @@ export function App() {
             break
         }
       }),
-    [chooseFile, closeTab, cycleTab, changeZoom, activeId, active, patchTab],
+    [
+      chooseFile,
+      openStart,
+      closeTab,
+      moveToWindow,
+      cycleTab,
+      changeZoom,
+      activeId,
+      startOpen,
+      active,
+      patchTab,
+    ],
   )
 
   // ⌘1…⌘9 selects a tab by position.
@@ -843,10 +1061,23 @@ export function App() {
       />
     ) : null
 
-  if (!active) {
+  if (!active || startOpen) {
     return (
-      <div className="app">
-        <div className="titlebar-drag" />
+      <div className="app" {...tabDrop}>
+        {tabs.length > 0 ? (
+          <TabStrip
+            tabs={tabs}
+            activeId={activeId}
+            startOpen
+            onSelect={activate}
+            onClose={closeTab}
+            onNew={openStart}
+            onCloseStart={() => setStartOpen(false)}
+            onTearOff={moveToWindow}
+          />
+        ) : (
+          <div className="titlebar-drag" />
+        )}
         <Welcome
           recents={recentList}
           setupMessage={setupMessage}
@@ -866,13 +1097,15 @@ export function App() {
   }
 
   return (
-    <div className="app">
+    <div className="app" {...tabDrop}>
       <TabStrip
         tabs={tabs}
         activeId={activeId}
         onSelect={activate}
         onClose={closeTab}
-        onNew={() => void chooseFile()}
+        onNew={openStart}
+        onCloseStart={() => setStartOpen(false)}
+        onTearOff={moveToWindow}
       />
       <TopBar
         page={page}
@@ -1006,8 +1239,20 @@ export function App() {
               setupMessage={setupMessage}
               streaming={isStreaming(active)}
               repoName={active.repo?.name ?? null}
-              docIndex={canIndex ? active.docIndex : null}
+              docIndex={active.docIndex}
               onIndexDocument={() => void indexDocument(active.id)}
+              attached={active.attached}
+              attachError={active.attachError}
+              attachable={tabs
+                .filter(
+                  (tab) =>
+                    tab.id !== active.id &&
+                    !active.attached.some((paper) => paper.path === tab.id),
+                )
+                .map((tab) => ({ id: tab.id, title: tab.title }))}
+              onAttachTab={(id) => attachTab(active.id, id)}
+              onAttachFiles={() => void attachFiles(active.id)}
+              onDetach={(path) => detachPaper(active.id, path)}
               onOpenCode={
                 active.repo
                   ? (path, from, to) => void openCode(active.id, path, from, to)
@@ -1033,10 +1278,10 @@ export function App() {
               setupMessage={setupMessage}
               onLink={() => void linkRepo(active.id)}
               onUnlink={() =>
-                patchTab(active.id, { repo: null, codeMatches: [], codeStatus: 'idle' })
+                patchTab(active.id, { repo: null, repoIndex: { indexed: false, progress: null, error: null }, codeMatches: [], codeStatus: 'idle' })
               }
               onMatch={() => void matchCode(active.id)}
-              repoIndex={canIndex ? active.repoIndex : null}
+              repoIndex={active.repoIndex}
               onIndexRepo={() => void indexRepo(active.id)}
               onExpand={(location) =>
                 openCode(

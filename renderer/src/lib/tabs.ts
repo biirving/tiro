@@ -7,7 +7,7 @@
  */
 
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import type { ChatTurn, Concept, ConceptCode, Highlight, RepoLink } from '@shared/types'
+import type { AttachedPaper, ChatTurn, Concept, ConceptCode, Highlight, RepoLink } from '@shared/types'
 import type { CodeStatus } from '@/components/CodeTab'
 import type { IndexState } from '@/components/IndexRow'
 import type { ConceptsStatus, DeeperState } from '@/components/ConceptsTab'
@@ -37,7 +37,7 @@ export interface DocTab {
   conceptsError: string | null
   deeper: Record<string, DeeperState>
 
-  /** What has been indexed for this tab, if ferry is installed at all. */
+  /** Local indexing status for this tab. */
   docIndex: IndexState
   repoIndex: IndexState
 
@@ -49,12 +49,19 @@ export interface DocTab {
 
   marks: Highlight[]
   chat: ChatTurn[]
+  /** Other papers whose text goes along with every question asked here. */
+  attached: AttachedPaper[]
+  /** Why an attachment could not be added or was dropped. */
+  attachError: string | null
   panelTab: PanelTab
   /** A passage carried into the composer, waiting on a question. */
   pinned: { text: string; page: number } | null
   /** Set when the main process has no text for this document. */
   docError: string | null
 }
+
+/** Drag data for a tab, so another Tiro window can take it. Holds the path. */
+export const TAB_DRAG_TYPE = 'application/x-tiro-tab'
 
 export type TabPatch = Partial<DocTab> | ((tab: DocTab) => Partial<DocTab>)
 

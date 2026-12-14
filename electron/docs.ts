@@ -20,10 +20,12 @@ export interface StoredDoc {
   /** Page-marked full text, built once so the cached prefix never shifts. */
   text: string
   storedAt: number
+  /** Other papers read alongside this one, set per request, never stored. */
+  attached?: StoredDoc[]
 }
 
-/** Comfortably more than anyone keeps open; eviction is still handled. */
-const MAX_DOCS = 16
+/** Open tabs plus attached papers, with room to spare; eviction is still handled. */
+const MAX_DOCS = 32
 
 /** Claude accepts 1M tokens; stop short of it and say so rather than truncating. */
 const MAX_CHARS = 2_400_000
@@ -42,6 +44,35 @@ export class DocTooLargeError extends Error {
         `Nothing was cut — split the PDF and open the part you are reading.`,
     )
     this.name = 'DocTooLargeError'
+  }
+}
+
+export class AttachmentsTooLargeError extends Error {
+  constructor(charCount: number) {
+    super(
+      `With its attachments this question carries roughly ${estimateTokens(charCount).toLocaleString()} tokens, ` +
+        `past the ${estimateTokens(MAX_CHARS).toLocaleString()} token ceiling for a single request. ` +
+        `Detach a paper or two and ask again.`,
+    )
+    this.name = 'AttachmentsTooLargeError'
+  }
+}
+
+/**
+ * The document with other papers riding along, under the same ceiling.
+ *
+ * Attachments sit after the document in the cached prefix, so attaching one
+ * writes a new cache entry once and every later question reads it back.
+ */
+export function withAttachments(doc: StoredDoc, attached: StoredDoc[]): StoredDoc {
+  if (attached.length === 0) return doc
+  const chars = attached.reduce((sum, paper) => sum + paper.text.length, doc.text.length)
+  if (chars > MAX_CHARS) throw new AttachmentsTooLargeError(chars)
+  const ids = [doc.id, ...attached.map((paper) => paper.id)].join('\n')
+  return {
+    ...doc,
+    attached,
+    cacheKey: createHash('sha256').update(ids).digest('hex').slice(0, 24),
   }
 }
 

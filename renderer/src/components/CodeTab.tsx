@@ -14,7 +14,7 @@ interface CodeTabProps {
   onLink: () => void
   onUnlink: () => void
   onMatch: () => void
-  /** Null when ferry is not installed. */
+  /** Null when no repository is available. */
   repoIndex: IndexState | null
   onIndexRepo: () => void
   /** Opens the file full width, above the app. */

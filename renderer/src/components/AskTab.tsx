@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { ChatTurn } from '@shared/types'
+import type { AttachedPaper, ChatTurn } from '@shared/types'
 import { truncate } from '@/lib/text'
 import { IndexRow, type IndexState } from './IndexRow'
 import { Prose, type CodeRefHandler } from './Prose'
@@ -9,9 +9,17 @@ interface AskTabProps {
   selection: { text: string; page: number } | null
   /** Set when a repository is linked, so the composer can say it is searchable. */
   repoName: string | null
-  /** Null when ferry is not installed, in which case nothing is offered. */
+  /** Null when no document is available. */
   docIndex: IndexState | null
   onIndexDocument: () => void
+  /** Papers read alongside this one, in the order they were attached. */
+  attached: AttachedPaper[]
+  attachError: string | null
+  /** Other open tabs that could be attached. */
+  attachable: { id: string; title: string }[]
+  onAttachTab: (id: string) => void
+  onAttachFiles: () => void
+  onDetach: (path: string) => void
   onOpenCode?: CodeRefHandler
   setupMessage: string | null
   streaming: boolean
@@ -70,6 +78,12 @@ export function AskTab({
   repoName,
   docIndex,
   onIndexDocument,
+  attached,
+  attachError,
+  attachable,
+  onAttachTab,
+  onAttachFiles,
+  onDetach,
   onOpenCode,
   setupMessage,
   streaming,
@@ -82,6 +96,8 @@ export function AskTab({
 }: AskTabProps) {
   const [draft, setDraft] = useState('')
   const [query, setQuery] = useState('')
+  const [attaching, setAttaching] = useState(false)
+  const attachRef = useRef<HTMLDivElement | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
 
@@ -105,6 +121,21 @@ export function AskTab({
     if (selection) inputRef.current?.focus()
   }, [selection])
 
+  useEffect(() => {
+    if (!attaching) return
+    const close = (event: Event) => {
+      if (event instanceof KeyboardEvent ? event.key === 'Escape' : !attachRef.current?.contains(event.target as Node)) {
+        setAttaching(false)
+      }
+    }
+    window.addEventListener('pointerdown', close)
+    window.addEventListener('keydown', close)
+    return () => {
+      window.removeEventListener('pointerdown', close)
+      window.removeEventListener('keydown', close)
+    }
+  }, [attaching])
+
   const submit = (): void => {
     const question = draft.trim()
     if (!question || streaming || setupMessage) return
@@ -114,15 +145,18 @@ export function AskTab({
 
   // Only take over the tab when there is nothing to read. A conversation from an
   // earlier session stays readable with no model configured.
-  if (setupMessage && chat.length === 0) {
+  if (setupMessage && chat.length === 0 && !selection) {
     return (
-      <div className="panel-empty">
-        <p className="panel-empty-title">Not set up yet</p>
-        <p>Pick a model and you can ask about anything on the page.</p>
-        <p>{setupMessage}</p>
-        <button type="button" className="button-primary" onClick={onSettings}>
-          Open Settings
-        </button>
+      <div className="ask">
+        {docIndex && <IndexRow label="this document" what="document" state={docIndex} onIndex={onIndexDocument} />}
+        <div className="panel-empty">
+          <p className="panel-empty-title">Not set up yet</p>
+          <p>Pick a model and you can ask about anything on the page.</p>
+          <p>{setupMessage}</p>
+          <button type="button" className="button-primary" onClick={onSettings}>
+            Open Settings
+          </button>
+        </div>
       </div>
     )
   }
@@ -242,6 +276,61 @@ export function AskTab({
             </button>
           </div>
         )}
+        <div className="composer-attached" ref={attachRef}>
+          {attached.map((paper) => (
+            <span key={paper.path} className="attached-chip" title={`${paper.title}, ${paper.pages} pages`}>
+              <span className="attached-chip-title">{truncate(paper.title, 40)}</span>
+              <button
+                type="button"
+                className="attached-chip-drop"
+                onClick={() => onDetach(paper.path)}
+                title="Detach this paper"
+              >
+                ×
+              </button>
+            </span>
+          ))}
+          <button
+            type="button"
+            className="attach-button"
+            aria-expanded={attaching}
+            onClick={() => setAttaching((open) => !open)}
+            title="Read other papers alongside this one"
+          >
+            + {attached.length > 0 ? 'Attach' : 'Attach papers'}
+          </button>
+          {attaching && (
+            <div className="attach-menu" role="menu">
+              {attachable.length > 0 && <p className="attach-menu-label">Open tabs</p>}
+              {attachable.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="menuitem"
+                  className="attach-menu-item"
+                  onClick={() => {
+                    onAttachTab(tab.id)
+                    setAttaching(false)
+                  }}
+                >
+                  {truncate(tab.title, 60)}
+                </button>
+              ))}
+              <button
+                type="button"
+                role="menuitem"
+                className="attach-menu-item is-file"
+                onClick={() => {
+                  setAttaching(false)
+                  onAttachFiles()
+                }}
+              >
+                From file…
+              </button>
+            </div>
+          )}
+        </div>
+        {attachError && <p className="composer-attach-error">{attachError}</p>}
         {selection && (
           <div className="composer-quote">
             <span className="composer-quote-page">p. {selection.page}</span>
@@ -268,9 +357,11 @@ export function AskTab({
                 ? 'Pick a model to ask something new'
                 : selection
                   ? 'Ask about the selection…'
-                  : repoName
-                    ? `Ask about this document, or ${repoName}…`
-                    : 'Ask about this document…'
+                  : attached.length > 0
+                    ? 'Ask about these papers…'
+                    : repoName
+                      ? `Ask about this document, or ${repoName}…`
+                      : 'Ask about this document…'
             }
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {

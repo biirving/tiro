@@ -41,11 +41,14 @@ export function Welcome({
         <div
           className={`drop${over ? ' is-over' : ''}`}
           onDragOver={(event) => {
+            // A tab dragged from another window is the app's to handle, not a file.
+            if (!event.dataTransfer.types.includes('Files')) return
             event.preventDefault()
             setOver(true)
           }}
           onDragLeave={() => setOver(false)}
           onDrop={(event) => {
+            if (!event.dataTransfer.types.includes('Files')) return
             event.preventDefault()
             setOver(false)
             const file = event.dataTransfer.files[0]

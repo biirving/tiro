@@ -63,9 +63,21 @@ export interface AskRequest {
   repoPath?: string
   /**
    * Set once something has been indexed for this document, which is what makes
-   * the search tools available. Honoured only if ferry is installed.
+   * local retrieval available. The main process verifies that the index exists.
    */
   useIndex?: boolean
+  /**
+   * Other registered documents whose full text goes along with this one, in the
+   * order the reader attached them. Concept and code passes never carry them.
+   */
+  attachments?: string[]
+}
+
+/** Another paper read alongside the open one. Its path is its document id. */
+export interface AttachedPaper {
+  path: string
+  title: string
+  pages: number
 }
 
 export type AskEvent =
@@ -145,28 +157,6 @@ export interface McpToolSpec {
   parameters: Record<string, unknown>
 }
 
-/**
- * Whether the optional ferry document index is present. Absence is normal:
- * every Tiro feature that does not concern the index behaves the same either
- * way, and nothing surfaces an error for it.
- */
-export interface FerryStatus {
-  /** The MCP handshake succeeded — ferry is on this machine. */
-  installed: boolean
-  /** It also exposes search tools. Only then is the index usable. */
-  available: boolean
-  /** It can be written to, so a document or repo can be indexed. */
-  canIndex: boolean
-  source: 'environment' | 'setting' | 'path' | 'none'
-  command: string | null
-  /** Why it is unusable, phrased for a reader rather than a log. */
-  reason: string | null
-  /** The document tools, which are the only ones Tiro forwards. */
-  tools: { name: string; description: string }[]
-  /** Anything else it advertises — ferry's own memory tools, say. */
-  otherTools: string[]
-}
-
 export type ProviderId = 'anthropic' | 'openai' | 'ollama'
 
 export interface ModelOption {
@@ -201,6 +191,8 @@ export interface ProviderState {
 /** The surface `preload` exposes on `window.tiro`. */
 export interface TiroBridge {
   openPdf(): Promise<OpenedPdf | null>
+  /** Picks any number of PDFs to attach, without opening them as tabs. */
+  pickPdfs(): Promise<OpenedPdf[]>
   /** Resolves a dropped File to its path on disk. */
   pathForFile(file: File): string
   readPdf(path: string): Promise<OpenedPdf | null>
@@ -216,14 +208,12 @@ export interface TiroBridge {
   readCode(repoPath: string, filePath: string): Promise<Result<{ file: CodeFile }>>
   ask(streamId: string, request: AskRequest, onEvent: (event: AskEvent) => void): Promise<void>
   cancelAsk(streamId: string): void
-  getFerryStatus(refresh?: boolean): Promise<FerryStatus>
   indexedScope(scopeId: string): Promise<{ indexed: boolean; passages: number }>
   indexDocument(docId: string): Promise<Result<Record<string, never>>>
   indexRepo(repoPath: string): Promise<Result<Record<string, never>>>
   onIndexProgress(
     handler: (progress: { scopeId: string; done: number; total: number }) => void,
   ): () => void
-  setFerryCommand(command: string): Promise<FerryStatus>
   getProviderState(): Promise<ProviderState>
   setProvider(provider: ProviderId, model: string): Promise<ProviderState>
   setOllamaHost(host: string): Promise<ProviderState>
@@ -232,6 +222,19 @@ export interface TiroBridge {
   clearApiKey(provider: ProviderId): Promise<ProviderState>
   openExternal(url: string): void
   onOpenFile(handler: (file: OpenedPdf) => void): () => void
+  /**
+   * Asks to open a document in this window. False when another window holds it;
+   * that window comes forward with it instead.
+   */
+  claimDoc(path: string): Promise<boolean>
+  /** This window has closed the document's tab. */
+  releaseDoc(path: string): void
+  /** Opens a closed tab's document in a new window, near a screen point if given. */
+  tabToWindow(path: string, at?: { x: number; y: number }): void
+  /** Moves a document from whichever window holds it into this one. */
+  takeTab(path: string): void
+  /** Another window has taken a tab; close it here so it can open there. */
+  onGiveUpTab(handler: (path: string) => void): () => void
   onMenu(handler: (action: MenuAction) => void): () => void
   platform: string
 }
@@ -242,6 +245,7 @@ export type MenuAction =
   | 'close-tab'
   | 'next-tab'
   | 'prev-tab'
+  | 'move-to-window'
   | 'settings'
   | 'zoom-in'
   | 'zoom-out'

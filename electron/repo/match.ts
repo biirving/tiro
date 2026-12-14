@@ -21,9 +21,9 @@ const scans = new Map<string, ScannedRepo>()
 /** Rescans when the cached index is older than this, so edits show up. */
 const SCAN_TTL_MS = 5 * 60 * 1000
 
-export async function repoFor(path: string): Promise<ScannedRepo> {
+export async function repoFor(path: string, refresh = false): Promise<ScannedRepo> {
   const cached = scans.get(path)
-  if (cached && Date.now() - cached.scannedAt < SCAN_TTL_MS) return cached
+  if (!refresh && cached && Date.now() - cached.scannedAt < SCAN_TTL_MS) return cached
 
   const scanned = await scanRepo(path)
   scans.set(path, scanned)

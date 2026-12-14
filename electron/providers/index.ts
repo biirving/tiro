@@ -11,7 +11,8 @@ import type {
   ProviderId,
   ProviderState,
 } from '@shared/types'
-import { getDoc } from '../docs'
+import { getDoc, withAttachments, type StoredDoc } from '../docs'
+import { retrievalContext } from '../index/context'
 import {
   activeModel,
   activeProvider,
@@ -89,13 +90,17 @@ export async function ask(
 ): Promise<void> {
   const doc = getDoc(request.docId)
   if (!doc) throw new MissingDocError()
+  const attached = attachedDocs(request)
 
   const controller = new AbortController()
   running.set(streamId, controller)
 
   try {
     const tools = await toolsFor(request)
-    await resolve().streamAnswer({ doc, request, tools, emit, signal: controller.signal })
+    const retrieved = await retrievalContext(doc, request, tools)
+    if (retrieved !== doc) emit({ type: 'tool', text: 'Retrieved passages from the local index' })
+    const contextDoc = withAttachments(retrieved, attached)
+    await resolve().streamAnswer({ doc: contextDoc, request, tools, emit, signal: controller.signal })
   } catch (error) {
     if (controller.signal.aborted || isAbort(error)) {
       emit({ type: 'done' })
@@ -106,6 +111,16 @@ export async function ask(
   } finally {
     running.delete(streamId)
   }
+}
+
+/** Missing text for any of them sends the renderer back to register it, like the document. */
+function attachedDocs(request: AskRequest): StoredDoc[] {
+  const ids = [...new Set(request.attachments ?? [])].filter((id) => id !== request.docId)
+  return ids.map((id) => {
+    const paper = getDoc(id)
+    if (!paper) throw new MissingDocError()
+    return paper
+  })
 }
 
 export function cancelAsk(streamId: string): void {

@@ -36,10 +36,10 @@ import {
 } from './providers'
 import { configureUsageLog, reportDocument, reportProvider } from './providers/usage'
 import { chunkCode, chunkDocument } from './index/chunks'
-import { ferryStatus, indexPassages, indexedScope, shutdownFerry } from './index/ferry'
+import { indexPassages, indexedScope } from './index/local'
 import { linkRepo, matchCode, repoFor } from './repo/match'
 import { readCode } from './repo/read'
-import { clearApiKey, setApiKey, setFerryCommand, setOllamaHost, setProvider } from './settings'
+import { clearApiKey, setApiKey, setOllamaHost, setProvider } from './settings'
 
 const isDev = !app.isPackaged
 /** Diagnostics in a packaged build: TIRO_DEBUG=1 to see why a window came up blank. */
@@ -58,9 +58,36 @@ protocol.registerSchemesAsPrivileged([
   },
 ])
 
-let mainWindow: BrowserWindow | null = null
-/** PDFs handed to us before the window was ready. */
+/**
+ * Every open window, with the documents its tabs hold.
+ *
+ * A document lives in one window at a time. Its notes and conversation are
+ * saved per document, so two windows holding it would overwrite each other.
+ */
+const owned = new Map<BrowserWindow, Set<string>>()
+/** PDFs handed to us before the app was ready to open a window. */
 let queuedFiles: string[] = []
+let lastFocused: BrowserWindow | null = null
+/** A tab dragged onto another window: its path, and the window it goes to. */
+const handOffs = new Map<string, BrowserWindow>()
+
+/** Where menu commands and files from Finder go: the window in front. */
+function frontWindow(): BrowserWindow | null {
+  const focused = BrowserWindow.getFocusedWindow()
+  if (focused && owned.has(focused)) return focused
+  if (lastFocused && owned.has(lastFocused)) return lastFocused
+  return [...owned.keys()].at(-1) ?? null
+}
+
+function ownerOf(path: string): BrowserWindow | null {
+  for (const [win, paths] of owned) if (paths.has(path)) return win
+  return null
+}
+
+function bringForward(win: BrowserWindow): void {
+  if (win.isMinimized()) win.restore()
+  win.focus()
+}
 
 const CSP =
   "default-src 'self'; " +
@@ -100,7 +127,7 @@ async function readPdf(path: string): Promise<OpenedPdf | null> {
 }
 
 function sendMenu(action: MenuAction): void {
-  mainWindow?.webContents.send('tiro:menu', action)
+  frontWindow()?.webContents.send('tiro:menu', action)
 }
 
 async function openViaDialog(): Promise<OpenedPdf | null> {
@@ -113,14 +140,37 @@ async function openViaDialog(): Promise<OpenedPdf | null> {
   return result.canceled || !path ? null : readPdf(path)
 }
 
-/** Hands a PDF opened from Finder or the dock to the renderer. */
-async function deliverFile(path: string): Promise<void> {
-  if (!mainWindow) {
+async function pickViaDialog(): Promise<OpenedPdf[]> {
+  const result = await dialog.showOpenDialog({
+    title: 'Attach papers',
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'PDF', extensions: ['pdf'] }],
+    buttonLabel: 'Attach',
+  })
+  if (result.canceled) return []
+  const files = await Promise.all(result.filePaths.map(readPdf))
+  return files.filter((file): file is OpenedPdf => file !== null)
+}
+
+/**
+ * Hands a PDF to a window: the one already holding it, else the one asked for,
+ * else the one in front. With no window open, it opens one for the file.
+ */
+async function deliverFile(path: string, to?: BrowserWindow): Promise<void> {
+  if (!app.isReady()) {
     queuedFiles.push(path)
     return
   }
+  const win = ownerOf(path) ?? to ?? frontWindow()
+  if (!win) {
+    createWindow({ files: [path] })
+    return
+  }
   const file = await readPdf(path)
-  if (file) mainWindow.webContents.send('tiro:open-file', file)
+  if (file && !win.isDestroyed()) {
+    bringForward(win)
+    win.webContents.send('tiro:open-file', file)
+  }
 }
 
 /** Supports `tiro a.pdf b.pdf`, opening each as its own tab. */
@@ -161,6 +211,7 @@ function buildMenu(): void {
       submenu: [
         { label: 'Open PDF…', accelerator: 'CmdOrCtrl+O', click: () => sendMenu('open') },
         { label: 'New Tab', accelerator: 'CmdOrCtrl+T', click: () => sendMenu('new-tab') },
+        { label: 'New Window', accelerator: 'CmdOrCtrl+Shift+N', click: () => createWindow() },
         { type: 'separator' },
         { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: () => sendMenu('close-tab') },
         // ⌘W belongs to the tab now, so the window moves to ⌘⇧W.
@@ -209,6 +260,7 @@ function buildMenu(): void {
           accelerator: 'CmdOrCtrl+Shift+[',
           click: () => sendMenu('prev-tab'),
         },
+        { label: 'Move Tab to New Window', click: () => sendMenu('move-to-window') },
         { type: 'separator' },
         { role: 'minimize' },
         { role: 'zoom' },
@@ -230,10 +282,20 @@ function buildMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }
 
-function createWindow(): void {
-  mainWindow = new BrowserWindow({
-    width: 1440,
-    height: 940,
+interface WindowOptions {
+  /** PDFs to open as tabs once the window is ready, in order. */
+  files?: string[]
+  /** Screen point the window's top-left corner should land near. */
+  at?: { x: number; y: number }
+  /** Size to match, usually the window a tab was dragged out of. */
+  size?: { width: number; height: number }
+}
+
+function createWindow({ files = [], at, size }: WindowOptions = {}): BrowserWindow {
+  const win = new BrowserWindow({
+    width: size?.width ?? 1440,
+    height: size?.height ?? 940,
+    ...(at ? { x: Math.round(at.x), y: Math.round(at.y) } : {}),
     minWidth: 900,
     minHeight: 600,
     show: false,
@@ -251,13 +313,20 @@ function createWindow(): void {
     },
   })
 
-  mainWindow.once('ready-to-show', () => {
-    mainWindow?.show()
-    const queued = queuedFiles
-    queuedFiles = []
+  owned.set(win, new Set())
+  win.on('focus', () => {
+    lastFocused = win
+  })
+  // A reload starts the renderer with no tabs, so it holds nothing.
+  win.webContents.on('did-start-loading', () => {
+    if (owned.has(win)) owned.set(win, new Set())
+  })
+
+  win.once('ready-to-show', () => {
+    win.show()
     // Sequential so the renderer builds the tabs in the order given.
-    void queued.reduce<Promise<void>>(
-      (chain, path) => chain.then(() => deliverFile(path)),
+    void files.reduce<Promise<void>>(
+      (chain, path) => chain.then(() => deliverFile(path, win)),
       Promise.resolve(),
     )
   })
@@ -265,48 +334,49 @@ function createWindow(): void {
   // If `ready-to-show` never arrives, show the window anyway. A blank frame with
   // an explanation beats an invisible failure the user can only call "frozen".
   const showFallback = setTimeout(() => {
-    if (mainWindow && !mainWindow.isVisible()) {
+    if (!win.isDestroyed() && !win.isVisible()) {
       console.error('[tiro] renderer never became ready — showing the window anyway')
-      mainWindow.show()
+      win.show()
     }
   }, 10_000)
-  mainWindow.once('show', () => clearTimeout(showFallback))
-  mainWindow.on('closed', () => clearTimeout(showFallback))
-
-  mainWindow.on('closed', () => {
-    mainWindow = null
+  win.once('show', () => clearTimeout(showFallback))
+  win.on('closed', () => {
+    clearTimeout(showFallback)
+    owned.delete(win)
+    if (lastFocused === win) lastFocused = null
+    for (const [path, target] of handOffs) if (target === win) handOffs.delete(path)
   })
 
   if (isDebug) {
     // A preload that throws leaves window.tiro undefined, and the renderer dies
     // on its first line. This is the event that says so.
-    mainWindow.webContents.on('preload-error', (_event, path, error) => {
+    win.webContents.on('preload-error', (_event, path, error) => {
       console.error(`[preload-error] ${path}: ${error.message}`)
       if (error.stack) console.error(error.stack)
     })
-    mainWindow.webContents.on('console-message', (details) => {
+    win.webContents.on('console-message', (details) => {
       if (details.level === 'error' || details.level === 'warning') {
         const where = details.sourceId ? ` (${details.sourceId}:${details.lineNumber})` : ''
         console.log(`[renderer:${details.level}] ${details.message}${where}`)
       }
     })
-    mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    win.webContents.on('render-process-gone', (_event, details) => {
       console.error('[renderer gone]', details.reason, details.exitCode)
     })
-    mainWindow.webContents.on('unresponsive', () => {
+    win.webContents.on('unresponsive', () => {
       console.error('[renderer unresponsive]')
     })
   }
 
   // External links open in the browser, never in the app window.
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+  win.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url)
     return { action: 'deny' }
   })
 
-  mainWindow.webContents.on('did-fail-load', (_event, code, desc, url) => {
+  win.webContents.on('did-fail-load', (_event, code, desc, url) => {
     console.error('[did-fail-load]', code, desc, url)
-    mainWindow?.show()
+    win.show()
     dialog.showErrorBox(
       'Tiro could not start',
       `The interface failed to load (${desc}).\n\n${url}\n\n` +
@@ -317,10 +387,11 @@ function createWindow(): void {
 
   const devUrl = process.env.ELECTRON_RENDERER_URL
   if (isDev && devUrl) {
-    void mainWindow.loadURL(devUrl)
+    void win.loadURL(devUrl)
   } else {
-    void mainWindow.loadURL('app://tiro/index.html')
+    void win.loadURL('app://tiro/index.html')
   }
+  return win
 }
 
 function fail(error: unknown): Failure {
@@ -329,6 +400,55 @@ function fail(error: unknown): Failure {
 
 function registerIpc(): void {
   ipcMain.handle('tiro:open-pdf', () => openViaDialog())
+  ipcMain.handle('tiro:pick-pdfs', () => pickViaDialog())
+
+  /**
+   * A window asks to open a document. Granted unless another window holds it,
+   * in which case that window comes forward with its tab instead.
+   */
+  ipcMain.handle('tiro:claim-doc', (event, path: string) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win || !owned.has(win)) return false
+    const owner = ownerOf(path)
+    if (owner && owner !== win) {
+      void deliverFile(path, owner)
+      return false
+    }
+    owned.get(win)?.add(path)
+    return true
+  })
+
+  ipcMain.on('tiro:release-doc', (event, path: string) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (win) owned.get(win)?.delete(path)
+    // The window it was dragged onto opens it now that it is free.
+    const target = handOffs.get(path)
+    if (target) {
+      handOffs.delete(path)
+      if (!target.isDestroyed()) void deliverFile(path, target)
+    }
+  })
+
+  /** A tab dropped outside every window: it becomes a window of its own. */
+  ipcMain.on('tiro:tab-to-window', (event, path: string, at?: { x: number; y: number }) => {
+    const source = BrowserWindow.fromWebContents(event.sender)
+    if (source) owned.get(source)?.delete(path)
+    const [width, height] = source?.getSize() ?? []
+    createWindow({ files: [path], at, size: width ? { width, height } : undefined })
+  })
+
+  /** A tab dropped on this window from another: its owner lets go, then it opens here. */
+  ipcMain.on('tiro:take-tab', (event, path: string) => {
+    const target = BrowserWindow.fromWebContents(event.sender)
+    const owner = ownerOf(path)
+    if (!target || owner === target) return
+    if (!owner) {
+      void deliverFile(path, target)
+      return
+    }
+    handOffs.set(path, target)
+    owner.webContents.send('tiro:give-up-tab', path)
+  })
   ipcMain.handle('tiro:read-pdf', (_event, path: string) => readPdf(path))
 
   ipcMain.handle('tiro:register-doc', (_event, payload: DocPayload) => {
@@ -421,9 +541,6 @@ function registerIpc(): void {
     }
   })
 
-  // Optional: reports absence as a normal state, never as a failure.
-  ipcMain.handle('tiro:ferry-status', (_event, refresh?: boolean) => ferryStatus(refresh))
-
   ipcMain.handle('tiro:indexed-scope', (_event, scopeId: string) => indexedScope(scopeId))
 
   /** Indexes the open document's own text, page numbers included. */
@@ -448,7 +565,7 @@ function registerIpc(): void {
   /** Indexes a linked repository, by declaration rather than by blind window. */
   ipcMain.handle('tiro:index-repo', async (event, repoPath: string) => {
     try {
-      const repo = await repoFor(repoPath)
+      const repo = await repoFor(repoPath, true)
       const byPath = new Map<string, { name: string; line: number }[]>()
       for (const symbol of repo.symbols) {
         const list = byPath.get(symbol.path) ?? []
@@ -478,11 +595,6 @@ function registerIpc(): void {
     } catch (error) {
       return fail(error)
     }
-  })
-
-  ipcMain.handle('tiro:set-ferry-command', async (_event, command: string) => {
-    setFerryCommand(command)
-    return ferryStatus(true)
   })
 
   ipcMain.handle('tiro:provider-state', () => providerState())
@@ -526,13 +638,14 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', (_event, argv) => {
     // On macOS the app outlives its last window, so a relaunch often arrives
     // with nothing to focus. Without this, opening Tiro again does nothing at all.
-    if (!mainWindow) {
-      createWindow()
-    } else {
-      if (mainWindow.isMinimized()) mainWindow.restore()
-      mainWindow.focus()
+    const files = pdfsFromArgv(argv)
+    const win = frontWindow()
+    if (!win) {
+      createWindow({ files })
+      return
     }
-    for (const path of pdfsFromArgv(argv)) void deliverFile(path)
+    bringForward(win)
+    for (const path of files) void deliverFile(path)
   })
 
   // Fires before `ready` when the app is launched by double-clicking a PDF.
@@ -550,8 +663,9 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc()
     buildMenu()
 
-    queuedFiles = pdfsFromArgv(process.argv)
-    createWindow()
+    const files = [...pdfsFromArgv(process.argv), ...queuedFiles]
+    queuedFiles = []
+    createWindow({ files })
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -563,7 +677,6 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   app.on('before-quit', () => {
-    shutdownFerry()
     const { requests, cost, unpriced } = sessionTotals()
     if (requests === 0) return
     const unpricedNote = unpriced > 0 ? ` (${unpriced} not priced)` : ''

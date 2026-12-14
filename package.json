@@ -1,7 +1,7 @@
 {
   "name": "tiro",
   "productName": "Tiro",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A PDF reader that keeps the whole document in context",
   "author": "Ben Irving",
   "private": true,
@@ -18,10 +18,12 @@
     "dist:mac:arm": "npm run build && electron-builder --mac --arm64",
     "dist:dir": "npm run build && electron-builder --dir",
     "dist:linux": "npm run build && electron-builder --linux --x64",
-    "dist:linux:arm": "npm run build && electron-builder --linux --arm64"
+    "dist:linux:arm": "npm run build && electron-builder --linux --arm64",
+    "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.124.0",
+    "@huggingface/transformers": "3.8.1",
     "openai": "^7.10.0",
     "zod": "^4.5.4"
   },
@@ -47,5 +49,8 @@
   "desktopName": "tiro.desktop",
   "engines": {
     "node": ">=22.12.0"
+  },
+  "overrides": {
+    "sharp": "^0.35.4"
   }
 }

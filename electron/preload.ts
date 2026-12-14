@@ -12,6 +12,7 @@ import type {
 
 const bridge: TiroBridge = {
   openPdf: () => ipcRenderer.invoke('tiro:open-pdf'),
+  pickPdfs: () => ipcRenderer.invoke('tiro:pick-pdfs'),
   pathForFile: (file) => webUtils.getPathForFile(file),
   readPdf: (path) => ipcRenderer.invoke('tiro:read-pdf', path),
   registerDoc: (payload: DocPayload) => ipcRenderer.invoke('tiro:register-doc', payload),
@@ -34,7 +35,6 @@ const bridge: TiroBridge = {
   },
   cancelAsk: (streamId) => ipcRenderer.send('tiro:cancel-ask', streamId),
 
-  getFerryStatus: (refresh?: boolean) => ipcRenderer.invoke('tiro:ferry-status', refresh),
   indexedScope: (scopeId: string) => ipcRenderer.invoke('tiro:indexed-scope', scopeId),
   indexDocument: (docId: string) => ipcRenderer.invoke('tiro:index-document', docId),
   indexRepo: (repoPath: string) => ipcRenderer.invoke('tiro:index-repo', repoPath),
@@ -46,8 +46,6 @@ const bridge: TiroBridge = {
     ipcRenderer.on('tiro:index-progress', listener)
     return () => ipcRenderer.removeListener('tiro:index-progress', listener)
   },
-  setFerryCommand: (command: string) =>
-    ipcRenderer.invoke('tiro:set-ferry-command', command),
   getProviderState: () => ipcRenderer.invoke('tiro:provider-state'),
   setProvider: (provider: ProviderId, model: string) =>
     ipcRenderer.invoke('tiro:set-provider', provider, model),
@@ -63,6 +61,15 @@ const bridge: TiroBridge = {
     const listener = (_event: unknown, file: OpenedPdf) => handler(file)
     ipcRenderer.on('tiro:open-file', listener)
     return () => ipcRenderer.removeListener('tiro:open-file', listener)
+  },
+  claimDoc: (path) => ipcRenderer.invoke('tiro:claim-doc', path),
+  releaseDoc: (path) => ipcRenderer.send('tiro:release-doc', path),
+  tabToWindow: (path, at) => ipcRenderer.send('tiro:tab-to-window', path, at),
+  takeTab: (path) => ipcRenderer.send('tiro:take-tab', path),
+  onGiveUpTab: (handler) => {
+    const listener = (_event: unknown, path: string) => handler(path)
+    ipcRenderer.on('tiro:give-up-tab', listener)
+    return () => ipcRenderer.removeListener('tiro:give-up-tab', listener)
   },
   onMenu: (handler) => {
     const listener = (_event: unknown, action: MenuAction) => handler(action)

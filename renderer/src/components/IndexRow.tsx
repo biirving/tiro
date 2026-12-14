@@ -17,8 +17,7 @@ interface IndexRowProps {
  * The offer to index, and the state of having done so.
  *
  * Deliberately an offer: indexing costs time and embedding, so it happens when
- * asked for and not on a guess about document size. Rendered only where ferry
- * is installed and writable, so it never appears as a button that cannot work.
+ * asked for and not on a guess about document size. The built-in local index is available without configuration.
  */
 export function IndexRow({ label, what, state, onIndex }: IndexRowProps) {
   if (state.progress) {
@@ -27,7 +26,7 @@ export function IndexRow({ label, what, state, onIndex }: IndexRowProps) {
       <div className="index-row">
         <div className="reading-bar" aria-hidden />
         <span className="index-note">
-          Indexing {label} — {done.toLocaleString()} of {total.toLocaleString()} passages
+          {done === 0 ? 'Preparing local embeddings — first use downloads the model…' : `Indexing ${label} — ${done.toLocaleString()} of ${total.toLocaleString()} passages`}
         </span>
       </div>
     )
@@ -37,10 +36,10 @@ export function IndexRow({ label, what, state, onIndex }: IndexRowProps) {
     <div className="index-row">
       <span className="index-note">
         {state.indexed
-          ? `${label} is indexed — long questions search it instead of carrying the whole thing.`
+          ? `${label} is indexed — questions retrieve matching passages.`
           : what === 'document'
             ? `Index ${label} to search it rather than send it whole.`
-            : `Index ${label} to search the code by meaning, not just by name.`}
+            : `Index ${label} to search code by meaning and identifiers.`}
       </span>
       <button type="button" className="button-ghost" onClick={onIndex}>
         {state.indexed ? 'Re-index' : 'Index'}

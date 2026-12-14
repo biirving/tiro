@@ -105,7 +105,7 @@ async function contextLimit(name: string): Promise<number | null> {
  * grows if a conversation gets long enough to need the next step up.
  */
 async function windowFor(name: string, doc: StoredDoc, promptChars: number): Promise<number> {
-  const forDocument = estimateTokens(doc.text.length) + BASE_ALLOWANCE
+  const forDocument = estimateTokens(documentBlock(doc).length) + BASE_ALLOWANCE
   const forThisPrompt = estimateTokens(promptChars) + ANSWER_RESERVE
   const needed = Math.max(forDocument, forThisPrompt)
 

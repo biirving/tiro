@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { FerryStatus, ModelOption, ProviderId, ProviderState } from '@shared/types'
+import type { ModelOption, ProviderId, ProviderState } from '@shared/types'
 
 interface SettingsProps {
   state: ProviderState
@@ -31,9 +31,6 @@ export function Settings({ state, onState, onClose }: SettingsProps) {
   const [loadingModels, setLoadingModels] = useState(false)
   const [modelError, setModelError] = useState<string | null>(null)
   const [host, setHost] = useState(state.ollamaHost)
-  const [ferry, setFerry] = useState<FerryStatus | null>(null)
-  const [ferryPath, setFerryPath] = useState('')
-  const [lookingForFerry, setLookingForFerry] = useState(false)
 
   const provider = state.provider
   const label = PROVIDERS.find((entry) => entry.id === provider)?.label ?? provider
@@ -67,21 +64,6 @@ export function Settings({ state, onState, onClose }: SettingsProps) {
     setModelError(null)
     if (state.local || state.hasKey) void loadModels(provider)
   }, [provider, state.local, state.hasKey, loadModels])
-
-  // Optional, so it is reported quietly and never blocks the sheet.
-  useEffect(() => {
-    void window.tiro.getFerryStatus().then(setFerry)
-  }, [])
-
-  const lookForFerry = async (command?: string): Promise<void> => {
-    setLookingForFerry(true)
-    setFerry(
-      command !== undefined
-        ? await window.tiro.setFerryCommand(command)
-        : await window.tiro.getFerryStatus(true),
-    )
-    setLookingForFerry(false)
-  }
 
   const pickProvider = async (next: ProviderId): Promise<void> => {
     setError(null)
@@ -271,54 +253,13 @@ export function Settings({ state, onState, onClose }: SettingsProps) {
         </div>
 
         <div className="field">
-          <label className="field-label" htmlFor="ferry-path">
-            Document index — optional
-          </label>
-
-          {ferry === null ? (
-            <p className="panel-note">Checking…</p>
-          ) : ferry.available ? (
-            <p className="sheet-status">
-              Found <code>{ferry.command}</code>
-              {ferry.source === 'path' ? ' on PATH' : ` (${ferry.source})`} ·{' '}
-              {ferry.tools.map((tool) => tool.name).join(', ')}. Long documents will be searched
-              rather than sent whole.
-            </p>
-          ) : (
-            <>
-              <p className="panel-note">{ferry.reason}</p>
-              {ferry.installed && ferry.otherTools.length > 0 && (
-                <p className="panel-note">
-                  It does expose {ferry.otherTools.join(', ')}, which Tiro leaves alone.
-                </p>
-              )}
-            </>
-          )}
-
-          <div className="field-row">
-            <input
-              id="ferry-path"
-              className="sheet-input is-plain"
-              value={ferryPath}
-              placeholder={ferry?.command ?? 'path to the ferry executable'}
-              spellCheck={false}
-              onChange={(event) => setFerryPath(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') void lookForFerry(ferryPath)
-              }}
-            />
-            <button
-              type="button"
-              className="button-ghost"
-              disabled={lookingForFerry}
-              onClick={() => void lookForFerry(ferryPath || undefined)}
-            >
-              {lookingForFerry ? 'Looking…' : 'Look again'}
-            </button>
-          </div>
+          <div className="field-label">Document and code index</div>
+          <p className="sheet-status">Built into Tiro — no setup required.</p>
           <p className="panel-note">
-            Only used for documents long enough to warrant it — a textbook, not a paper. Tiro
-            works the same without it.
+            Use Index in the Ask tab for PDFs or the Code tab for linked repositories.
+            Your personal vector database and embeddings stay on this Mac. Tiro combines semantic search with keyword ranking.
+            Retrieved excerpts are sent to your selected model when you ask a question.
+            The first index downloads a public embedding model. No company database or credentials are used. Re-index existing sources to add vectors, and re-index code after edits.
           </p>
         </div>
 

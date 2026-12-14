@@ -5,7 +5,7 @@
  * reused when the same file is reopened.
  */
 
-import type { ChatTurn, Concept, ConceptCode, Highlight, RepoLink } from '@shared/types'
+import type { AttachedPaper, ChatTurn, Concept, ConceptCode, Highlight, RepoLink } from '@shared/types'
 
 const DOC_PREFIX = 'tiro:doc:'
 const RECENTS_KEY = 'tiro:recents'
@@ -21,6 +21,8 @@ export interface DocRecord {
   repo: RepoLink | null
   /** Cached so a code pass, like a concept pass, is paid for once. */
   codeMatches: ConceptCode[]
+  /** Papers attached to the conversation, read back from disk when needed. */
+  attached: AttachedPaper[]
   updatedAt: number
 }
 
@@ -39,6 +41,7 @@ const empty = (title: string): DocRecord => ({
   chat: [],
   repo: null,
   codeMatches: [],
+  attached: [],
   updatedAt: Date.now(),
 })
 
@@ -176,4 +179,22 @@ export function writePanelScale(scale: number): void {
 
 export function newId(): string {
   return crypto.randomUUID()
+}
+
+const CODE_FULL_KEY = 'tiro:code-full'
+
+export function readCodeFull(): boolean {
+  try {
+    return localStorage.getItem(CODE_FULL_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function writeCodeFull(full: boolean): void {
+  try {
+    localStorage.setItem(CODE_FULL_KEY, full ? '1' : '0')
+  } catch {
+    // A lost preference is not worth interrupting a reading session over.
+  }
 }

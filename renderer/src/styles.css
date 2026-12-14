@@ -134,7 +134,8 @@ textarea {
   border-bottom: 1px solid var(--rule-soft);
 }
 
-.tabstrip button {
+.tabstrip button,
+.doctab {
   -webkit-app-region: no-drag;
 }
 
@@ -738,10 +739,13 @@ textarea {
   position: absolute;
   inset: 0;
   z-index: 3;
+  /* Let text-selection drags pass through the empty annotation layer. */
+  pointer-events: none;
 }
 
 .page-link {
   position: absolute;
+  pointer-events: auto;
   border-radius: 2px;
   cursor: pointer;
   background: transparent;
@@ -1665,6 +1669,113 @@ body.is-resizing * {
   cursor: not-allowed;
 }
 
+.composer-attached {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.attached-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 6px 3px 9px;
+  background: var(--teal-wash);
+  border: 1px solid var(--teal-line);
+  border-radius: 999px;
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.attached-chip-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attached-chip-drop {
+  flex: none;
+  color: var(--muted-dim);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.attached-chip-drop:hover {
+  color: var(--text);
+}
+
+.attach-button {
+  padding: 3px 4px;
+  color: var(--muted-dim);
+  font-size: 11px;
+}
+
+.attach-button:hover,
+.attach-button[aria-expanded='true'] {
+  color: var(--teal-bright);
+}
+
+.attach-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 220px;
+  max-width: 100%;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 5px;
+  background: var(--chrome-2);
+  border: 1px solid var(--rule);
+  border-radius: 7px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.28);
+}
+
+.attach-menu-label {
+  padding: 4px 8px 2px;
+  color: var(--muted-dim);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.attach-menu-item {
+  padding: 6px 8px;
+  border-radius: 4px;
+  color: var(--text-2);
+  font-size: 12px;
+  text-align: left;
+}
+
+.attach-menu-item:hover {
+  background: var(--teal-wash);
+  color: var(--teal-bright);
+}
+
+.attach-menu-item.is-file {
+  color: var(--muted);
+}
+
+.attach-menu-item + .attach-menu-item.is-file {
+  margin-top: 3px;
+  border-top: 1px solid var(--rule-soft);
+  border-radius: 0 0 4px 4px;
+}
+
+.composer-attach-error {
+  margin: -2px 0 8px;
+  color: var(--danger);
+  font-size: 11px;
+}
+
 .composer-quote {
   display: flex;
   align-items: flex-start;
@@ -2015,6 +2126,23 @@ body.is-resizing * {
   border-radius: 11px;
   box-shadow: 0 30px 70px -24px rgb(0 0 0 / 0.9);
   overflow: hidden;
+}
+
+/* Expanded: the whole window, edge to edge. */
+.scrim.is-full {
+  padding: 0;
+}
+
+.code-modal.is-full {
+  width: 100vw;
+  height: 100vh;
+  border: 0;
+  border-radius: 0;
+}
+
+/* The macOS traffic lights sit over the window's top-left corner. */
+:root[data-platform='darwin'] .code-modal.is-full .code-modal-head {
+  padding-left: 84px;
 }
 
 .code-modal-head {

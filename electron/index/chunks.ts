@@ -138,7 +138,9 @@ export function chunkCode(
     // Anything above the first declaration — imports, module docstring — is
     // its own chunk, since that is where a file says what it is for.
     if (declarations[0].line > 1) {
-      push(file.path, file.lines, 1, Math.min(declarations[0].line - 1, MAX_CODE_LINES))
+      for (let from = 1; from < declarations[0].line; from += MAX_CODE_LINES) {
+        push(file.path, file.lines, from, Math.min(declarations[0].line - 1, from + MAX_CODE_LINES - 1))
+      }
     }
 
     declarations.forEach((declaration, i) => {

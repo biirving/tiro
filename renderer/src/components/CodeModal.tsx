@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CodeFile } from '@shared/types'
+import { readCodeFull, writeCodeFull } from '../lib/store'
 
 export interface CodeView {
   file: CodeFile
@@ -26,10 +27,23 @@ export function CodeModal({ view, onClose }: CodeModalProps) {
   const lines = useMemo(() => file.content.split('\n'), [file.content])
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const markRef = useRef<HTMLDivElement | null>(null)
+  const [full, setFull] = useState(readCodeFull)
+
+  const toggleFull = (): void => {
+    setFull((was) => {
+      writeCodeFull(!was)
+      return !was
+    })
+  }
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') onClose()
+      // Cmd/Ctrl+Shift+F, like most editors' "toggle full screen".
+      if (event.key.toLowerCase() === 'f' && event.shiftKey && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault()
+        toggleFull()
+      }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -45,9 +59,9 @@ export function CodeModal({ view, onClose }: CodeModalProps) {
   useEffect(scrollToMatch, [file.path, from])
 
   return (
-    <div className="scrim" onClick={onClose}>
+    <div className={`scrim${full ? ' is-full' : ''}`} onClick={onClose}>
       <div
-        className="code-modal"
+        className={`code-modal${full ? ' is-full' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-label={file.path}
@@ -64,6 +78,15 @@ export function CodeModal({ view, onClose }: CodeModalProps) {
           {note && <p className="code-modal-note">{note}</p>}
           <button type="button" className="button-ghost" onClick={scrollToMatch}>
             Back to match
+          </button>
+          <button
+            type="button"
+            className="button-ghost"
+            onClick={toggleFull}
+            aria-pressed={full}
+            title={full ? 'Shrink (⇧⌘F)' : 'Fill the window (⇧⌘F)'}
+          >
+            {full ? 'Shrink' : 'Expand'}
           </button>
           <button type="button" className="sheet-close" onClick={onClose} title="Close (esc)">
             ×
